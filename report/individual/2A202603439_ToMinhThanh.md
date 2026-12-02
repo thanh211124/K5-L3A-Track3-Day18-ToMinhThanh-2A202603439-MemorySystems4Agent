@@ -13,10 +13,11 @@
 python -m venv .venv && .venv/Scripts/python.exe -m pip install -r lab/config/requirements.txt
 .venv/Scripts/python.exe lab/tools/check_frozen.py                 # FROZEN OK: 39/39
 .venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/autograder -q   # 27 passed
-.venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/student -q      # 14 passed (9 + 5 bonus B1)
+.venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/student -q      # 19 passed (9 + 5 bonus B1 + 5 bonus B2)
 .venv/Scripts/python.exe lab/src/benchmark.py                             # 2 bảng
 .venv/Scripts/python.exe lab/src/benchmark.py --confidence-ablation       # bonus B1
-.venv/Scripts/python.exe lab/tools/test_lab.py -q                         # 61 passed
+.venv/Scripts/python.exe lab/src/benchmark.py --decay-ablation            # bonus B2
+.venv/Scripts/python.exe lab/tools/test_lab.py -q                         # 66 passed
 ```
 
 ## Thiết kế CP1–CP3
@@ -102,7 +103,7 @@ Log gốc: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Cấu
 
 **Compact ở thread dài (Stress: 8915 vs 21897, giảm ~59%).** Mỗi lượt stress dài ~250 token, prompt của Baseline tăng tuyến tính theo số lượt nên tổng tăng gần bình phương. Advanced compact 10 lần, prompt mỗi lượt ≈ profile + summary bị chặn + 4 recent → gần như hằng số. Agent tokens gần bằng nhau ở cả hai suite (2719 vs 2735) vì cột này không tính lịch sử lặp lại. Chênh lệch chỉ đến từ độ dài response.
 
-**Memory growth.** 557 byte cho 8 fact (Standard) và 366 byte (Stress). Hồ sơ tăng chậm vì fact đơn trị bị ghi đè, nhưng `response_style` đã tích lũy 7 mục ("ngắn gọn, rõ ý, có ví dụ thực tế, bullet, có ví dụ thực chiến, nhấn trade-off, có cấu trúc"). Không có decay thì danh sách sẽ phình dần và chi phí này cộng vào mọi lượt.
+**Memory growth.** 557 byte cho 8 fact (Standard) và 366 byte (Stress). Hồ sơ tăng chậm vì fact đơn trị bị ghi đè, nhưng `response_style` đã tích lũy 7 mục ("ngắn gọn, rõ ý, có ví dụ thực tế, bullet, có ví dụ thực chiến, nhấn trade-off, có cấu trúc"). Không có decay thì danh sách sẽ phình dần và chi phí này cộng vào mọi lượt (bonus B2 xử lý điểm này).
 
 **Correction và nhiễu.** Standard: Đà Nẵng → Huế (conv-03), backend → MLOps engineer (conv-06), "nhắc lại Đà Nẵng như ví dụ cũ" (conv-10) không ghi đè. Stress: Huế → Đà Nẵng, bỏ "product manager chỉ là câu đùa" và "Hà Nội chỉ là nơi bay ra họp". Response chỉ chứa giá trị hiện tại; test autograder `test_correction_questions_and_noise` kiểm tra cả việc giá trị cũ **không** xuất hiện.
 
@@ -114,7 +115,7 @@ Log gốc: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Cấu
 - Estimator `len/4` không phải tokenizer thật. Tiếng Việt có dấu thường tốn token hơn ước lượng, nên số liệu là so sánh tương đối, không phải hoá đơn API.
 - `User.md` được nạp nguyên vào mọi lượt, chưa có chọn lọc theo câu hỏi.
 
-**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt), 9 test cốt lõi/bổ sung + 5 test bonus B1 = 14 passed). Dữ liệu ngoài dataset: Hoàng Yến/Cần Thơ/Vũng Tàu/Đà Lạt, Quốc Bảo/Thu Hà.
+**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt), 9 test cốt lõi/bổ sung + 5 test bonus B1 + 5 test bonus B2 = 19 passed). Dữ liệu ngoài dataset: Hoàng Yến/Cần Thơ/Vũng Tàu/Đà Lạt, Quốc Bảo/Thu Hà.
 
 1. `test_user_markdown_read_write_edit`: đọc file chưa có, ghi, `edit_text` thay đúng 1 lần, chuỗi không có trả False, `file_size` bằng số byte UTF-8, upsert correction không nhân đôi dòng, ID nguy hiểm/khác hoa thường không thoát hoặc trùng file.
 2. `test_compact_trigger`: dưới ngưỡng không compact; sau đó ≥2 lần compact, 2 recent giữ nguyên văn, summary vẫn có tên + nơi ở từ message đầu, summary ngắn hơn phần bị thay, thread khác độc lập.
@@ -172,9 +173,58 @@ Kịch bản ngoài dataset:
 - correction chắc chắn vẫn được nhận;
 - ngưỡng 0.95 làm mất fact thật.
 
-### B2, B3
+### B2 — Memory decay có kiểm soát (đã làm)
 
-Không thực hiện. Không có memory decay; live mode không bật (`langchain_agent = None`).
+**Cách hoạt động** (`DecayPolicy`, `record_and_decay` trong `memory_store.py`).
+
+- **Thời gian logic:** mặc định là số lượt user nói với agent, tính riêng từng user, nên kết quả xác định và lặp lại được. Có thể gán `agent.decay_clock` để dùng đơn vị khác (ví dụ ngày).
+- **Metadata:** mỗi fact/mục lưu `last` (lần cuối được khẳng định) và `count` (số lần khẳng định) trong `memory_meta.json` cạnh `User.md`. File này không vào prompt.
+- **Công thức:** `strength = 0.5 ^ (age / (half_life × min(count, 4)))`. Khi `strength < 0.25`, tức là sau 2 half-life với fact chỉ nhắc 1 lần, fact/mục bị gỡ khỏi `User.md` và ghi vào nhật ký `forgotten` (tối đa 50 mục) để kiểm tra lại được.
+- **Half-life mặc định:** 150 lượt cho fact đơn trị (nơi ở, nghề, đồ uống, món ăn, thú cưng); 40 lượt cho từng mục của `interests`/`response_style`, vì đây là phần làm `User.md` phình nhanh.
+- **Giới hạn phạm vi:** `name` được ghim, không bao giờ decay. Correction của field đơn trị reset `count` về 1. Fact ghi tay (không có metadata) không bị đụng tới.
+- **Kiểm soát:** decay **mặc định tắt**, nên hai bảng benchmark chính và mọi test core không đổi. Bật bằng `MEMORY_DECAY=1` hoặc gán `agent.decay_policy = DecayPolicy(...)`.
+
+**Đối chứng** — `python lab/src/benchmark.py --decay-ablation`, log [`lab/results/bonus-b2-decay.txt`](../../lab/results/bonus-b2-decay.txt), chạy hai lần cho kết quả giống hệt. Kịch bản ngoài dataset:
+
+- lượt 1: tên + nơi ở Cần Thơ (nói 1 lần);
+- lượt 2: "thích Rust" (1 lần);
+- 100 lượt không liên quan, trong đó "thích Python" được nhắc lại mỗi 10 lượt.
+
+| Policy | Rust (cũ, 1 lần) | Python (nhắc lại) | Tên (ghim) | Nơi ở (đúng, im lặng) | User.md (bytes) | meta (bytes) | Standard recall | Stress recall | Standard prompt | Standard User.md (bytes) |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| off | còn | còn | còn | còn | 148 | 0 | 1.000 | 1.000 | 23694 | 557 |
+| default | quên | còn | còn | còn | 142 | 370 | 1.000 | 1.000 | 23576 | 514 |
+| aggressive ×0.25 | quên | còn | còn | quên | 95 | 404 | 0.964 | 1.000 | 21485 | 366 |
+
+**Tác động lên recall.**
+
+- **Default:** quên mối quan tâm cũ chỉ nói 1 lần (Rust); giữ mục được nhắc lại (Python), tên và nơi ở. Recall Standard/Stress giữ 1.0. `User.md` của Standard giảm 557 → 514 byte, vì các mục style chỉ nói một lần như "rõ ý" bị gỡ. Prompt giảm nhẹ 23694 → 23576 token.
+- **Aggressive (half-life ×0.25):** prompt giảm nhiều hơn (21485), nhưng **quên cả fact còn đúng**: nơi ở Cần Thơ chỉ vì user không nhắc lại. Recall Standard giảm còn 0.964.
+
+**Nguy cơ quên fact còn đúng.** Decay dựa trên việc user có nhắc lại fact hay không, chứ không biết fact còn đúng hay không. Một fact ổn định nhưng ít khi được nhắc (nơi ở, thú cưng) vẫn bị quên nếu im lặng quá lâu. Test `test_time_based_decay_with_injected_clock_and_reconfirmation` cố ý chứng minh điều này: half-life nơi ở 30 ngày, sau 181 ngày không nhắc lại, agent trả lời "chưa có thông tin" cho nơi ở dù fact vẫn đúng.
+
+Cách giảm rủi ro đang dùng:
+
+- half-life dài cho fact đơn trị;
+- ghim `name`;
+- `count` kéo dài thời gian nhớ cho fact được nhắc nhiều;
+- nhật ký `forgotten` để khôi phục hoặc kiểm tra.
+
+Hướng tốt hơn: hỏi xác nhận lại ("Bạn vẫn ở Cần Thơ chứ?") thay vì xoá im lặng.
+
+**Chi phí.** `memory_meta.json` tốn 370–404 byte, nhiều hơn số byte decay tiết kiệm được trên `User.md` trong kịch bản ngắn. Lợi ích là prompt nhẹ hơn ở mọi lượt về lâu dài, vì metadata không vào prompt. Cột Memory growth của benchmark chính vẫn chỉ đo `User.md` như hợp đồng; kích thước meta được báo riêng ở bảng này.
+
+**Test:** [`lab/tests/student/test_bonus_decay.py`](../../lab/tests/student/test_bonus_decay.py) có 5 test:
+
+- công thức strength xác định, boost theo tần suất, field ghim;
+- tần suất: mục nói 1 lần bị quên, mục được nhắc lại được giữ, nhật ký `forgotten` có ghi;
+- thời gian với clock tuỳ chỉnh (ngày): khẳng định lại thì giữ lâu hơn, im lặng quá lâu thì quên fact đúng, tên vẫn còn;
+- correction reset `count`;
+- decay tắt mặc định thì không thay đổi gì và không tạo file meta.
+
+### B3
+
+Không thực hiện; live mode không bật (`langchain_agent = None`).
 
 Tự đánh giá (ước lượng, điểm cuối cùng do TA chấm):
 
@@ -192,8 +242,9 @@ Tự đánh giá (ước lượng, điểm cuối cùng do TA chấm):
 | C10 | Báo cáo, bằng chứng | 10/10 |
 | | **Bắt buộc** | **100/100** |
 | B1 | Confidence threshold | 3/3 |
-| B2, B3 | Memory decay, live mode | 0/7 |
-| | **Bonus** | **3/10** |
+| B2 | Memory decay | 3/3 |
+| B3 | Live mode | 0/4 |
+| | **Bonus** | **6/10** |
 
 Phần còn yếu: extractor heuristic có thể sai với cách diễn đạt khác hẳn dataset, và quality là heuristic chuỗi.
 

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from config import LabConfig, load_config
 from memory_store import (
     CompactMemoryManager,
+    DecayPolicy,
     UserProfileStore,
+    record_and_decay,
     build_offline_answer,
     estimate_tokens,
     extract_profile_candidates,
@@ -14,6 +17,10 @@ from memory_store import (
     split_by_confidence,
 )
 from model_provider import build_chat_model
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass
@@ -45,6 +52,12 @@ class AdvancedAgent:
         self._thread_keys: dict[str, set[str]] = {}
         self._last_learned: list[str] | None = None
         self._last_skipped: list[str] | None = None
+
+        # Bonus B2: memory decay, mặc định TẮT để kết quả core không đổi; bật bằng MEMORY_DECAY=1
+        # hoặc gán `agent.decay_policy = DecayPolicy(...)`. `decay_clock` (tuỳ chọn) trả về thời gian
+        # hiện tại theo đơn vị bất kỳ (vd. ngày); None → đếm theo số lượt user.
+        self.decay_policy: DecayPolicy | None = DecayPolicy() if _truthy(os.getenv("MEMORY_DECAY")) else None
+        self.decay_clock: Callable[[], float] | None = None
 
         # Live mode là bonus, không triển khai trong bài này: luôn dùng đường offline xác định.
         self.langchain_agent = None
@@ -86,6 +99,12 @@ class AdvancedAgent:
         self.profile_store.upsert_facts(user_id, updates)
         self._last_learned, self._last_skipped = list(updates), list(rejected)
 
+        # 2b. Bonus B2: ghi nhận lần khẳng định + gỡ fact đã yếu (chỉ khi bật decay).
+        forgotten: list[dict] = []
+        if self.decay_policy is not None:
+            now = self.decay_clock() if self.decay_clock is not None else None
+            forgotten = record_and_decay(self.profile_store, user_id, updates, self.decay_policy, now)
+
         # 3. Append user message vào compact memory (có thể kích hoạt compact).
         self.compact_memory.append(key, "user", message)
 
@@ -107,6 +126,7 @@ class AdvancedAgent:
             "turn_tokens": turn_tokens,
             "profile_updates": updates,
             "rejected_low_confidence": rejected,
+            "forgotten": forgotten,
         }
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:

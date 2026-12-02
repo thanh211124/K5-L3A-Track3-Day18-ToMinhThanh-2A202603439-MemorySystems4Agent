@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -193,6 +194,39 @@ class UserProfileStore:
             if match and match.group("key") == key:
                 return line
         return None
+
+    def set_fact(self, user_id: str, key: str, value: str) -> bool:
+        """Đặt đúng giá trị (không gộp) cho một field đã có; dùng khi decay bỏ bớt mục danh sách."""
+
+        line = self._find_line(self.read_text(user_id), key)
+        return line is not None and self.edit_text(user_id, line, format_fact_line(key, value))
+
+    def remove_fact(self, user_id: str, key: str) -> bool:
+        text = self.read_text(user_id)
+        line = self._find_line(text, key)
+        if line is None:
+            return False
+        return self.edit_text(user_id, line + "\n", "") or self.edit_text(user_id, line, "")
+
+    # -- metadata cho memory decay (bonus B2), file riêng cạnh User.md ------
+
+    def meta_path(self, user_id: str) -> Path:
+        return self.path_for(user_id).parent / "memory_meta.json"
+
+    def read_meta(self, user_id: str) -> dict:
+        path = self.meta_path(user_id)
+        if not path.exists():
+            return {"clock": 0, "facts": {}, "forgotten": []}
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def write_meta(self, user_id: str, meta: dict) -> None:
+        path = self.meta_path(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(meta, ensure_ascii=False, sort_keys=True, indent=1), encoding="utf-8", newline="")
+
+    def meta_size(self, user_id: str) -> int:
+        path = self.meta_path(user_id)
+        return path.stat().st_size if path.exists() else 0
 
 
 # ---------------------------------------------------------------------------
@@ -656,3 +690,114 @@ def build_offline_answer(
         value = facts.get(key)
         lines.append(f"- {PROFILE_FIELDS[key]}: {value if value else 'chưa có thông tin'}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Bonus B2 — memory decay có kiểm soát
+# ---------------------------------------------------------------------------
+
+# Half-life tính theo "thời gian logic" = số lượt user nói với agent (theo từng user).
+# Fact đơn trị (nơi ở, nghề…) đổi chậm → half-life dài; mục danh sách (interests, style) dễ lỗi thời
+# và làm User.md phình → half-life ngắn. `name` được ghim, không bao giờ decay.
+DEFAULT_HALF_LIFE = {
+    "location": 150,
+    "profession": 150,
+    "favorite_drink": 150,
+    "favorite_food": 150,
+    "pet": 150,
+    "interests": 40,
+    "response_style": 40,
+}
+
+
+@dataclass(frozen=True)
+class DecayPolicy:
+    """strength = 0.5 ** (age / (half_life × min(count, max_boost))); quên khi strength < forget_below.
+
+    - age: thời gian kể từ lần cuối user khẳng định fact (lượt hoặc đơn vị của clock tuỳ chỉnh).
+    - count: số lần fact được khẳng định → nhắc nhiều thì nhớ lâu hơn (tối đa ×max_boost).
+    - Với forget_below = 0.25, fact nhắc 1 lần bị quên sau 2 half-life không được nhắc lại.
+    """
+
+    half_life: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_HALF_LIFE))
+    forget_below: float = 0.25
+    max_boost: int = 4
+    pinned: frozenset[str] = frozenset({"name"})
+
+    def strength(self, key: str, age: float, count: int) -> float:
+        if key in self.pinned or key not in self.half_life:
+            return 1.0
+        horizon = self.half_life[key] * min(max(int(count), 1), self.max_boost)
+        return 0.5 ** (max(0.0, float(age)) / horizon)
+
+    def scaled(self, factor: float) -> "DecayPolicy":
+        """Policy với mọi half-life nhân `factor` (dùng cho ablation)."""
+
+        return DecayPolicy({k: v * factor for k, v in self.half_life.items()}, self.forget_below, self.max_boost, self.pinned)
+
+
+def _find_item(entries: dict, item: str) -> str | None:
+    target = item.casefold()
+    return next((k for k in entries if k.casefold() == target), None)
+
+
+def record_and_decay(
+    store: UserProfileStore,
+    user_id: str,
+    updates: dict[str, str],
+    policy: DecayPolicy,
+    now: float | None = None,
+) -> list[dict]:
+    """Ghi nhận lần khẳng định fact rồi gỡ khỏi User.md các fact/mục đã yếu.
+
+    Gọi sau `upsert_facts` ở mỗi lượt user. `now=None` → clock logic tăng 1 mỗi lượt.
+    Metadata (last, count, nhật ký forgotten) nằm trong `memory_meta.json`, không vào prompt.
+    Trả về danh sách mục bị quên ở lượt này.
+    """
+
+    meta = store.read_meta(user_id)
+    clock = float(now) if now is not None else float(meta.get("clock", 0)) + 1
+    meta["clock"] = clock
+    facts_meta: dict[str, dict[str, dict]] = meta.setdefault("facts", {})
+
+    # 1. Ghi nhận khẳng định mới: correction của field đơn trị reset count; mục danh sách đếm riêng.
+    for key, value in updates.items():
+        entries = facts_meta.setdefault(key, {})
+        items = _split_list(value) if key in LIST_FIELDS else [value]
+        if key not in LIST_FIELDS and _find_item(entries, value) is None:
+            entries.clear()
+        for item in items:
+            existing = _find_item(entries, item)
+            if existing is None:
+                entries[item] = {"last": clock, "count": 1}
+            else:
+                entries[existing] = {"last": clock, "count": int(entries[existing]["count"]) + 1}
+
+    # 2. Decay: chỉ áp dụng cho fact có metadata (fact ghi tay không bị đụng tới).
+    forgotten: list[dict] = []
+    for key, value in store.facts(user_id).items():
+        if key in policy.pinned or key not in facts_meta:
+            continue
+        entries = facts_meta[key]
+        items = _split_list(value) if key in LIST_FIELDS else [value]
+        keep: list[str] = []
+        for item in items:
+            found = _find_item(entries, item)
+            if found is not None:
+                info = entries[found]
+                score = policy.strength(key, clock - float(info["last"]), int(info["count"]))
+                if score < policy.forget_below:
+                    forgotten.append({"key": key, "value": item, "at": clock, "strength": round(score, 3)})
+                    del entries[found]
+                    continue
+            keep.append(item)
+        if len(keep) == len(items):
+            continue
+        if keep:
+            store.set_fact(user_id, key, ", ".join(keep))
+        else:
+            store.remove_fact(user_id, key)
+
+    meta["forgotten"] = (meta.get("forgotten", []) + forgotten)[-50:]
+    store.write_meta(user_id, meta)
+    return forgotten

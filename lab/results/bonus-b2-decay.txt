@@ -1,0 +1,9 @@
+## Bonus B2 — memory decay ablation (Advanced, offline, clock = số lượt user)
+
+Kịch bản: lượt 1 tên + nơi ở (nói 1 lần), lượt 2 'thích Rust' (1 lần), 100 lượt không liên quan, 'thích Python' nhắc lại mỗi 10 lượt.
+
+| Policy | Rust (cũ, 1 lần) | Python (nhắc lại) | Tên (ghim) | Nơi ở (đúng, im lặng) | User.md (bytes) | meta (bytes) | Standard recall | Stress recall | Standard prompt | Standard User.md (bytes) |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| off | còn | còn | còn | còn | 148 | 0 | 1.000 | 1.000 | 23694 | 557 |
+| default | quên | còn | còn | còn | 142 | 370 | 1.000 | 1.000 | 23576 | 514 |
+| aggressive ×0.25 | quên | còn | còn | quên | 95 | 404 | 0.964 | 1.000 | 21485 | 366 |

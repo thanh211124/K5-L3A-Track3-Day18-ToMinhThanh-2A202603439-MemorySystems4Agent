@@ -233,6 +233,73 @@ def confidence_ablation(base_config, root: Path) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Bonus B2 — so sánh memory decay tắt / mặc định / gắt
+# ---------------------------------------------------------------------------
+
+DECAY_FILLER = "Hôm nay mình review pull request và viết tài liệu cho team."
+DECAY_REFRESH = "Mình vẫn thích Python."
+
+
+def _decay_policies():
+    from memory_store import DecayPolicy
+
+    return (("off", None), ("default", DecayPolicy()), ("aggressive ×0.25", DecayPolicy().scaled(0.25)))
+
+
+def _run_decay_scenario(config, policy) -> dict[str, Any]:
+    """Kịch bản ngoài dataset: fact nói 1 lần rồi im lặng 100 lượt; Python được nhắc lại mỗi 10 lượt."""
+
+    agent = AdvancedAgent(config, force_offline=True)
+    agent.decay_policy = policy
+    user = "ablation_decay"
+    agent.reply(user, "t-0", "Mình tên là Hoàng Yến. Mình sống ở Cần Thơ.")
+    agent.reply(user, "t-1", "Mình thích Rust.")
+    for index in range(100):
+        agent.reply(user, f"t-{index + 2}", DECAY_REFRESH if index % 10 == 9 else DECAY_FILLER)
+    interests = _norm(agent.reply(user, "q-1", "Mối quan tâm kỹ thuật của mình là gì?")["response"])
+    identity = _norm(agent.reply(user, "q-2", "Mình tên gì và sống ở đâu?")["response"])
+    return {
+        "rust": "rust" in interests,
+        "python": "python" in interests,
+        "name": "hoàng yến" in identity,
+        "location": "cần thơ" in identity,
+        "profile": agent.memory_file_size(user),
+        "meta": agent.profile_store.meta_size(user),
+    }
+
+
+def decay_ablation(base_config, root: Path) -> str:
+    standard = load_conversations(root / "lab/raw-data/conversations.json")
+    stress = load_conversations(root / "lab/raw-data/advanced_long_context.json")
+    yes = lambda flag: "còn" if flag else "quên"  # noqa: E731
+    lines = [
+        "## Bonus B2 — memory decay ablation (Advanced, offline, clock = số lượt user)",
+        "",
+        "Kịch bản: lượt 1 tên + nơi ở (nói 1 lần), lượt 2 'thích Rust' (1 lần), 100 lượt không liên quan, "
+        "'thích Python' nhắc lại mỗi 10 lượt.",
+        "",
+        "| Policy | Rust (cũ, 1 lần) | Python (nhắc lại) | Tên (ghim) | Nơi ở (đúng, im lặng) | User.md (bytes) | meta (bytes) | Standard recall | Stress recall | Standard prompt | Standard User.md (bytes) |",
+        "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for label, policy in _decay_policies():
+        with tempfile.TemporaryDirectory(prefix="day18-b2-") as tmp:
+            cfg = lambda name: replace(base_config, state_dir=Path(tmp) / name)  # noqa: E731
+            scenario = _run_decay_scenario(cfg("scenario"), policy)
+            rows = []
+            for name, data in (("std", standard), ("stress", stress)):
+                agent = AdvancedAgent(cfg(name), force_offline=True)
+                agent.decay_policy = policy
+                rows.append(run_agent_benchmark("Advanced", agent, data, cfg(name)))
+        std, st = rows
+        lines.append(
+            f"| {label} | {yes(scenario['rust'])} | {yes(scenario['python'])} | {yes(scenario['name'])} | "
+            f"{yes(scenario['location'])} | {scenario['profile']} | {scenario['meta']} | {std.recall_score:.3f} | "
+            f"{st.recall_score:.3f} | {std.prompt_tokens_processed} | {std.memory_growth_bytes} |"
+        )
+    return "\n".join(lines)
+
+
 def main() -> None:
     import sys
 
@@ -240,6 +307,9 @@ def main() -> None:
     config = load_config(root)
     if "--confidence-ablation" in sys.argv[1:]:
         print(confidence_ablation(config, root))
+        return
+    if "--decay-ablation" in sys.argv[1:]:
+        print(decay_ablation(config, root))
         return
     suites = (
         ("Standard", root / "lab/raw-data/conversations.json"),
