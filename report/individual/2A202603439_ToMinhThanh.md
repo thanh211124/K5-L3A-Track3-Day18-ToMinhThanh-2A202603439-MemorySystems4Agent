@@ -5,7 +5,7 @@
 - Họ và tên: Tô Minh Thành
 - MSSV: 2A202603439
 - Link repo: https://github.com/thanh211124/K5-L34-Track3-DAY18-ToMinhThanh-2A202603439-MemorySystems4Agent
-- Commit code đã chạy (sinh log trong `lab/results/`): `75fbd667b00da894c9f2318dee1560b9c5376b96`
+- Commit code đã chạy (sinh log trong `lab/results/`, gồm bonus B1): `1b3d0124a810af94f9c2310d331a88be7d3039bd` (bản trước B1: `75fbd667b00da894c9f2318dee1560b9c5376b96`)
 - Môi trường: Windows 10 Pro 10.0.19045, Python 3.15.2, `.venv` tại root, dependency `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv, tabulate).
 - Lệnh (từ root, Git Bash, `set -o pipefail`):
 
