@@ -4,7 +4,8 @@
 
 - Họ và tên: Tô Minh Thành
 - MSSV: 2A202603439
-- Link repo và commit code đã chạy: [điền link repo fork `K5-L34-Track3-DAY18-ToMinhThanh-2A202603439-MemorySystems4Agent` và hash commit sau khi push]
+- Link repo: https://github.com/thanh211124/K5-L34-Track3-DAY18-ToMinhThanh-2A202603439-MemorySystems4Agent
+- Commit code đã chạy (sinh log trong `lab/results/`): `75fbd667b00da894c9f2318dee1560b9c5376b96`
 - Môi trường: Windows 10 Pro 10.0.19045, Python 3.15.2, `.venv` tại root, dependency `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv, tabulate).
 - Lệnh (từ root, Git Bash, `set -o pipefail`):
 
@@ -142,8 +143,8 @@ Tự đánh giá (ước lượng, điểm cuối cùng do TA chấm):
 | C7 | Định nghĩa chỉ số | 10/10 |
 | C8 | Giao thức benchmark | 10/10 |
 | C9 | Test cá nhân | 5/5 |
-| C10 | Báo cáo, bằng chứng | 9/10 (cần điền link/commit sau khi push) |
-| | **Bắt buộc** | **99/100** |
+| C10 | Báo cáo, bằng chứng | 10/10 |
+| | **Bắt buộc** | **100/100** |
 | | **Bonus** | **0/10** |
 
 Phần còn yếu: extractor heuristic có thể sai với cách diễn đạt khác hẳn dataset, và quality là heuristic chuỗi.
