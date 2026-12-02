@@ -1,0 +1,12 @@
+## Bonus B1 — confidence threshold ablation (Advanced, offline)
+
+| Threshold | Hedge: recall | Hedge: giá trị sai | Firm: recall | Firm: giá trị cũ | Standard recall | Stress recall | Standard memory (bytes) |
+|---:|---:|---|---:|---|---:|---:|---:|
+| 0.00 | 0.0 | có | 1.0 | không | 1.000 | 1.000 | 557 |
+| 0.70 | 1.0 | không | 1.0 | không | 1.000 | 1.000 | 557 |
+| 0.95 | 0.0 | không | 0.0 | không | 0.321 | 0.333 | 104 |
+
+Câu trả lời recall:
+- threshold 0.00 — hedge: `- Nghề nghiệp hiện tại: product manager - Nơi ở hiện tại: Đà Lạt` · firm: `- Nghề nghiệp hiện tại: data engineer - Nơi ở hiện tại: Đà Lạt`
+- threshold 0.70 — hedge: `- Nghề nghiệp hiện tại: data engineer - Nơi ở hiện tại: Cần Thơ` · firm: `- Nghề nghiệp hiện tại: data engineer - Nơi ở hiện tại: Đà Lạt`
+- threshold 0.95 — hedge: `- Nghề nghiệp hiện tại: chưa có thông tin - Nơi ở hiện tại: chưa có thông tin` · firm: `- Nghề nghiệp hiện tại: chưa có thông tin - Nơi ở hiện tại: chưa có thông tin`

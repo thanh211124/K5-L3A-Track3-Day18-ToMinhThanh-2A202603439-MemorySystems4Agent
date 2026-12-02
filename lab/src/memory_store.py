@@ -383,6 +383,82 @@ _EXTRACTORS = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Bonus B1 — confidence score cho từng fact
+# ---------------------------------------------------------------------------
+
+# Độ tin cậy gốc theo field: mẫu câu càng tường minh/ít mơ hồ thì càng cao.
+_BASE_CONFIDENCE = {
+    "name": 0.95,
+    "location": 0.8,
+    "profession": 0.85,
+    "favorite_drink": 0.75,
+    "favorite_food": 0.9,
+    "pet": 0.9,
+    "interests": 0.8,
+    "response_style": 0.85,
+}
+# Lời nói rào đón / dự định / phỏng đoán: fact chưa chắc đúng ở hiện tại.
+_HEDGE = re.compile(
+    r"\b(?:có lẽ|có khi|hình như|chắc là|chắc sẽ|không chắc|biết đâu|dự định|định chuyển|định làm|"
+    r"định sống|đang tính|đang cân nhắc|nghĩ là|sẽ|sắp|tương lai|năm sau|tháng sau|tuần sau)\b",
+    re.IGNORECASE,
+)
+HEDGE_FACTOR = 0.5
+_STRONG_LOCATION = re.compile(r"\b(?:sống|đang ở|hiện ở|chuyển|dọn|nơi ở|vẫn ở)\b", re.IGNORECASE)
+
+
+def _confidence(key: str, sentence: str) -> float:
+    score = _BASE_CONFIDENCE.get(key, 0.8)
+    low = sentence.casefold()
+    if key == "location" and _STRONG_LOCATION.search(sentence):
+        score = 0.9
+    elif key == "favorite_drink" and "yêu thích" in low:
+        score = 0.95
+    elif key == "profession" and re.search(r"\bnghề\b", low):
+        score = 0.9
+    # Style trả lời là yêu cầu cách làm ("khi có thể"), không phải fact về thế giới → không phạt.
+    if key != "response_style" and _HEDGE.search(sentence):
+        score *= HEDGE_FACTOR
+    return round(score, 3)
+
+
+def extract_profile_candidates(message: str) -> dict[str, tuple[str, float]]:
+    """Như `extract_profile_updates` nhưng kèm confidence (0–1) cho từng field.
+
+    Với field đơn trị, ứng viên sau cùng trong message thắng (correction trong cùng message).
+    Field danh sách được gộp, confidence = min của các phần đã gộp.
+    """
+
+    candidates: dict[str, tuple[str, float]] = {}
+    for sentence in split_sentences(message or ""):
+        if is_question(sentence):
+            continue
+        for key, extractor in _EXTRACTORS:
+            value = extractor(sentence)
+            if not value:
+                continue
+            conf = _confidence(key, sentence)
+            if key in LIST_FIELDS and key in candidates:
+                old_value, old_conf = candidates[key]
+                candidates[key] = (merge_list_values(key, old_value, value), min(old_conf, conf))
+            elif key in candidates and conf < candidates[key][1] * 0.75:
+                continue  # câu rào đón sau không đè fact khẳng định trước đó trong cùng message
+            else:
+                candidates[key] = (value, conf)
+    return candidates
+
+
+def split_by_confidence(
+    candidates: dict[str, tuple[str, float]], threshold: float
+) -> tuple[dict[str, str], dict[str, tuple[str, float]]]:
+    """Tách ứng viên thành (được ghi: conf >= threshold, bị bỏ: conf < threshold)."""
+
+    accepted = {k: v for k, (v, c) in candidates.items() if c >= threshold}
+    rejected = {k: (v, c) for k, (v, c) in candidates.items() if c < threshold}
+    return accepted, rejected
+
+
 def extract_profile_updates(message: str) -> dict[str, str]:
     """Chuyển lời user thành fact ổn định theo `PROFILE_FIELDS`.
 
@@ -391,21 +467,11 @@ def extract_profile_updates(message: str) -> dict[str, str]:
       "lúc đầu") hoặc nhiễu ("đùa", "đi họp", "công tác") không được ghi nơi ở / nghề.
     - Trong một message, giá trị khẳng định sau cùng thắng → xử lý correction trong cùng câu.
     - Field danh sách (interests, response_style) gộp các giá trị trong message.
+
+    Trả về mọi ứng viên, không lọc confidence; agent lọc bằng `split_by_confidence`.
     """
 
-    updates: dict[str, str] = {}
-    for sentence in split_sentences(message or ""):
-        if is_question(sentence):
-            continue
-        for key, extractor in _EXTRACTORS:
-            value = extractor(sentence)
-            if not value:
-                continue
-            if key in LIST_FIELDS and key in updates:
-                updates[key] = merge_list_values(key, updates[key], value)
-            else:
-                updates[key] = value
-    return updates
+    return {key: value for key, (value, _conf) in extract_profile_candidates(message).items()}
 
 
 # ---------------------------------------------------------------------------
@@ -422,12 +488,13 @@ def _snippet(message: dict[str, str]) -> str:
     return f"{message.get('role', 'user')}: {content}"
 
 
-def _facts_from_messages(messages: list[dict[str, str]]) -> dict[str, str]:
+def _facts_from_messages(messages: list[dict[str, str]], min_confidence: float = 0.0) -> dict[str, str]:
     facts: dict[str, str] = {}
     for message in messages:
         if message.get("role") != "user":
             continue
-        for key, value in extract_profile_updates(message.get("content", "")).items():
+        accepted, _ = split_by_confidence(extract_profile_candidates(message.get("content", "")), min_confidence)
+        for key, value in accepted.items():
             facts[key] = merge_list_values(key, facts[key], value) if key in LIST_FIELDS and key in facts else value
     return facts
 
@@ -456,22 +523,22 @@ def _parse_summary(summary: str) -> tuple[dict[str, str], list[str]]:
     return facts, notes
 
 
-def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
+def summarize_messages(messages: list[dict[str, str]], max_items: int = 6, min_confidence: float = 0.0) -> str:
     """Tóm tắt heuristic: fact ổn định trích từ lời user + vài ghi chú ngắn (đã cắt) của message cũ.
 
     Độ dài bị chặn (tối đa `max_items` ghi chú × ~90 ký tự + dòng fact), nên summary không phình
-    theo độ dài lịch sử như khi nối nguyên văn.
+    theo độ dài lịch sử như khi nối nguyên văn. Fact dưới `min_confidence` không vào dòng Facts.
     """
 
     notes = [_snippet(m) for m in messages if m.get("content", "").strip()][-max_items:]
-    return _render_summary(_facts_from_messages(messages), notes)
+    return _render_summary(_facts_from_messages(messages, min_confidence), notes)
 
 
-def merge_summary(previous: str, messages: list[dict[str, str]], max_items: int = 6) -> str:
+def merge_summary(previous: str, messages: list[dict[str, str]], max_items: int = 6, min_confidence: float = 0.0) -> str:
     """Kế thừa summary cũ: fact cũ được giữ (fact mới cùng key thay thế), ghi chú giữ phần mới nhất."""
 
     old_facts, old_notes = _parse_summary(previous)
-    new_facts, new_notes = _parse_summary(summarize_messages(messages, max_items))
+    new_facts, new_notes = _parse_summary(summarize_messages(messages, max_items, min_confidence))
     facts = dict(old_facts)
     for key, value in new_facts.items():
         facts[key] = merge_list_values(key, facts[key], value) if key in LIST_FIELDS and key in facts else value
@@ -486,6 +553,7 @@ class CompactMemoryManager:
     keep_messages: int
     state: dict[str, dict[str, object]] = field(default_factory=dict)
     summary_items: int = 6
+    min_confidence: float = 0.0  # bonus B1: ngưỡng cho fact đưa vào summary
 
     def _thread(self, thread_id: str) -> dict[str, object]:
         if thread_id not in self.state:
@@ -509,7 +577,7 @@ class CompactMemoryManager:
         if self.context_tokens(thread_id) > self.threshold_tokens and len(messages) > keep:
             cut = len(messages) - keep
             old, recent = messages[:cut], messages[cut:]
-            thread["summary"] = merge_summary(str(thread["summary"]), old, self.summary_items)
+            thread["summary"] = merge_summary(str(thread["summary"]), old, self.summary_items, self.min_confidence)
             thread["messages"] = recent
             thread["compactions"] = int(thread["compactions"]) + 1  # type: ignore[arg-type]
 
@@ -560,12 +628,26 @@ def requested_fields(message: str) -> list[str]:
     return fields
 
 
-def build_offline_answer(facts: dict[str, str], message: str) -> str:
-    """Sinh câu trả lời xác định từ fact; không đọc đáp án benchmark."""
+def build_offline_answer(
+    facts: dict[str, str],
+    message: str,
+    learned: list[str] | None = None,
+    skipped: list[str] | None = None,
+) -> str:
+    """Sinh câu trả lời xác định từ fact; không đọc đáp án benchmark.
+
+    `learned`/`skipped`: field đã ghi / bị bỏ vì confidence thấp (bonus B1). Mặc định suy từ message.
+    """
 
     if not is_recall_request(message):
-        learned = [PROFILE_FIELDS[k].lower() for k in extract_profile_updates(message) if k in PROFILE_FIELDS]
-        return "Đã ghi nhận" + (f" ({', '.join(learned)})." if learned else ".")
+        if learned is None:
+            learned = list(extract_profile_updates(message))
+        labels = [PROFILE_FIELDS[k].lower() for k in learned if k in PROFILE_FIELDS]
+        reply = "Đã ghi nhận" + (f" ({', '.join(labels)})." if labels else ".")
+        skipped_labels = [PROFILE_FIELDS[k].lower() for k in (skipped or []) if k in PROFILE_FIELDS]
+        if skipped_labels:
+            reply += f" Chưa lưu vì chưa chắc chắn: {', '.join(skipped_labels)}."
+        return reply
     fields = requested_fields(message) or [k for k in PROFILE_FIELDS if k in facts]
     if not fields:
         return "Mình chưa có thông tin nào về bạn trong bộ nhớ."

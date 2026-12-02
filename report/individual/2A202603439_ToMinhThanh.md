@@ -13,9 +13,10 @@
 python -m venv .venv && .venv/Scripts/python.exe -m pip install -r lab/config/requirements.txt
 .venv/Scripts/python.exe lab/tools/check_frozen.py                 # FROZEN OK: 39/39
 .venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/autograder -q   # 27 passed
-.venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/student -q      # 9 passed
+.venv/Scripts/python.exe lab/tools/test_lab.py lab/tests/student -q      # 14 passed (9 + 5 bonus B1)
 .venv/Scripts/python.exe lab/src/benchmark.py                             # 2 bảng
-.venv/Scripts/python.exe lab/tools/test_lab.py -q                         # 56 passed
+.venv/Scripts/python.exe lab/src/benchmark.py --confidence-ablation       # bonus B1
+.venv/Scripts/python.exe lab/tools/test_lab.py -q                         # 61 passed
 ```
 
 ## Thiết kế CP1–CP3
@@ -113,7 +114,7 @@ Log gốc: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Cấu
 - Estimator `len/4` không phải tokenizer thật. Tiếng Việt có dấu thường tốn token hơn ước lượng, nên số liệu là so sánh tương đối, không phải hoá đơn API.
 - `User.md` được nạp nguyên vào mọi lượt, chưa có chọn lọc theo câu hỏi.
 
-**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt), 9 passed). Dữ liệu ngoài dataset: Hoàng Yến/Cần Thơ/Vũng Tàu/Đà Lạt, Quốc Bảo/Thu Hà.
+**Test cá nhân** ([`lab/tests/student/test_agents.py`](../../lab/tests/student/test_agents.py), log [`pytest-student.txt`](../../lab/results/pytest-student.txt), 9 test cốt lõi/bổ sung + 5 test bonus B1 = 14 passed). Dữ liệu ngoài dataset: Hoàng Yến/Cần Thơ/Vũng Tàu/Đà Lạt, Quốc Bảo/Thu Hà.
 
 1. `test_user_markdown_read_write_edit`: đọc file chưa có, ghi, `edit_text` thay đúng 1 lần, chuỗi không có trả False, `file_size` bằng số byte UTF-8, upsert correction không nhân đôi dòng, ID nguy hiểm/khác hoa thường không thoát hoặc trùng file.
 2. `test_compact_trigger`: dưới ngưỡng không compact; sau đó ≥2 lần compact, 2 recent giữ nguyên văn, summary vẫn có tên + nơi ở từ message đầu, summary ngắn hơn phần bị thay, thread khác độc lập.
@@ -128,7 +129,52 @@ Log gốc: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Cấu
 
 ## Bonus và tự đánh giá
 
-Không thực hiện bonus (B1 confidence threshold, B2 memory decay, B3 live mode): `config.confidence_threshold` chưa được dùng, live mode không được bật (`langchain_agent = None`).
+### B1 — Confidence threshold (đã làm)
+
+**Cách hoạt động.**
+
+- `extract_profile_candidates` (`memory_store.py`) trả về `field → (giá trị, confidence)`. Confidence gốc theo field và độ tường minh của mẫu câu:
+  - tên: 0.95
+  - nơi ở có "sống/đang ở/chuyển": 0.9; chỉ có "ở X": 0.8
+  - nghề: 0.85, có chữ "nghề": 0.9
+  - đồ uống: 0.75, có "yêu thích là": 0.95
+- Câu có dấu hiệu rào đón/dự định ("có lẽ", "hình như", "sẽ", "sắp", "dự định", "tháng sau"…) bị nhân **×0.5**. Riêng `response_style` không bị phạt, vì "khi có thể" là yêu cầu cách trả lời, không phải fact về người dùng.
+- `AdvancedAgent` lọc bằng `split_by_confidence(candidates, config.confidence_threshold)` (mặc định 0.7):
+  - Chỉ fact đạt ngưỡng mới vào `User.md` và dòng `Facts` của summary.
+  - Fact bị bỏ được trả trong `rejected_low_confidence`, và response nói rõ "Chưa lưu vì chưa chắc chắn: …".
+- Baseline dùng cùng ngưỡng để so sánh công bằng.
+- Trong cùng một message, câu rào đón không đè lên fact khẳng định đứng trước nó.
+- `extract_profile_updates` vẫn trả mọi ứng viên đúng hợp đồng; việc lọc nằm ở agent.
+
+**Đối chứng trước/sau** — `python lab/src/benchmark.py --confidence-ablation`, log [`lab/results/bonus-b1-confidence.txt`](../../lab/results/bonus-b1-confidence.txt). Mỗi ngưỡng dùng state tạm mới; chạy hai lần cho kết quả giống hệt.
+
+Kịch bản ngoài dataset:
+
+- *Hedge*: "Mình sống ở Cần Thơ và làm data engineer" → "Có lẽ tháng sau mình sẽ chuyển sang sống ở Đà Lạt" → "Hình như sang năm mình sẽ làm product manager".
+- *Firm*: cùng fact ban đầu, sau đó là correction chắc chắn "Mình đã chuyển sang sống ở Đà Lạt rồi".
+
+| Threshold | Hedge: recall | Hedge: giá trị sai | Firm: recall | Firm: giá trị cũ | Standard recall | Stress recall | Standard memory (bytes) |
+|---:|---:|---|---:|---|---:|---:|---:|
+| 0.00 | 0.0 | có | 1.0 | không | 1.000 | 1.000 | 557 |
+| 0.70 | 1.0 | không | 1.0 | không | 1.000 | 1.000 | 557 |
+| 0.95 | 0.0 | không | 0.0 | không | 0.321 | 0.333 | 104 |
+
+- **Trước (0.0):** lời phỏng đoán ghi đè fact thật. Agent trả lời "product manager, Đà Lạt", sai ý nghĩa.
+- **Sau (0.7):** giữ "data engineer, Cần Thơ", và correction chắc chắn vẫn được nhận. Recall Standard/Stress không đổi (1.0), hai bảng benchmark chính giống hệt bản trước khi có B1.
+- **Rủi ro:** ngưỡng quá cao (0.95) bỏ cả fact đúng. Recall Standard giảm còn 0.321, Stress còn 0.333, hồ sơ chỉ còn tên (104 byte). Ngưỡng là trade-off giữa chống ghi nhầm và quên fact thật.
+- **Giới hạn:** confidence là heuristic từ khoá, không phải xác suất đã hiệu chỉnh. "sẽ" có thể phạt nhầm một khẳng định chắc ("mình sẽ vẫn ở Huế"). Fact bị bỏ không được lưu lại để xác nhận sau, nếu có thể hỏi lại người dùng thì tốt hơn.
+
+**Test:** [`lab/tests/student/test_bonus_confidence.py`](../../lab/tests/student/test_bonus_confidence.py) có 5 test:
+
+- điểm thấp cho câu rào đón, điểm cao cho câu khẳng định;
+- câu rào đón không đè fact trong cùng message;
+- so sánh trước/sau ở ngưỡng 0 và 0.7 (response và `User.md`);
+- correction chắc chắn vẫn được nhận;
+- ngưỡng 0.95 làm mất fact thật.
+
+### B2, B3
+
+Không thực hiện. Không có memory decay; live mode không bật (`langchain_agent = None`).
 
 Tự đánh giá (ước lượng, điểm cuối cùng do TA chấm):
 
@@ -145,7 +191,9 @@ Tự đánh giá (ước lượng, điểm cuối cùng do TA chấm):
 | C9 | Test cá nhân | 5/5 |
 | C10 | Báo cáo, bằng chứng | 10/10 |
 | | **Bắt buộc** | **100/100** |
-| | **Bonus** | **0/10** |
+| B1 | Confidence threshold | 3/3 |
+| B2, B3 | Memory decay, live mode | 0/7 |
+| | **Bonus** | **3/10** |
 
 Phần còn yếu: extractor heuristic có thể sai với cách diễn đạt khác hẳn dataset, và quality là heuristic chuỗi.
 

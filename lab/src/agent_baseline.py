@@ -4,7 +4,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import LIST_FIELDS, build_offline_answer, estimate_tokens, extract_profile_updates, merge_list_values
+from memory_store import (
+    LIST_FIELDS,
+    build_offline_answer,
+    estimate_tokens,
+    extract_profile_candidates,
+    merge_list_values,
+    split_by_confidence,
+)
 from model_provider import build_chat_model
 
 
@@ -53,15 +60,18 @@ class BaselineAgent:
         # Baseline has no persistent memory file, so memory growth is always 0.
         return 0
 
-    @staticmethod
-    def _session_facts(messages: list[dict[str, str]]) -> dict[str, str]:
-        """Fact chỉ lấy từ lịch sử của chính thread này (within-session memory)."""
+    def _session_facts(self, messages: list[dict[str, str]]) -> dict[str, str]:
+        """Fact chỉ lấy từ lịch sử của chính thread này (within-session memory).
+
+        Dùng cùng confidence threshold với Advanced để so sánh công bằng.
+        """
 
         facts: dict[str, str] = {}
         for msg in messages:
             if msg["role"] != "user":
                 continue
-            for key, value in extract_profile_updates(msg["content"]).items():
+            accepted, _ = split_by_confidence(extract_profile_candidates(msg["content"]), self.config.confidence_threshold)
+            for key, value in accepted.items():
                 facts[key] = merge_list_values(key, facts[key], value) if key in LIST_FIELDS and key in facts else value
         return facts
 

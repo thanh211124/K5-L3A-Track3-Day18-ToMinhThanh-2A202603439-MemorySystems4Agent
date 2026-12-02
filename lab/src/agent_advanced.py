@@ -9,8 +9,9 @@ from memory_store import (
     UserProfileStore,
     build_offline_answer,
     estimate_tokens,
-    extract_profile_updates,
+    extract_profile_candidates,
     parse_profile_facts,
+    split_by_confidence,
 )
 from model_provider import build_chat_model
 
@@ -36,11 +37,14 @@ class AdvancedAgent:
         self.compact_memory = CompactMemoryManager(
             threshold_tokens=self.config.compact_threshold_tokens,
             keep_messages=self.config.compact_keep_messages,
+            min_confidence=self.config.confidence_threshold,
         )
         self.thread_tokens: dict[str, int] = {}
         self.thread_prompt_tokens: dict[str, int] = {}
         # thread_id -> các khoá nội bộ (user, thread) để hai user trùng tên thread không dùng chung lịch sử.
         self._thread_keys: dict[str, set[str]] = {}
+        self._last_learned: list[str] | None = None
+        self._last_skipped: list[str] | None = None
 
         # Live mode là bonus, không triển khai trong bài này: luôn dùng đường offline xác định.
         self.langchain_agent = None
@@ -75,9 +79,12 @@ class AdvancedAgent:
         key = self._key(user_id, thread_id)
         self._thread_keys.setdefault(thread_id, set()).add(key)
 
-        # 1-2. Trích fact ổn định rồi ghi vào User.md (correction thay fact cũ).
-        updates = extract_profile_updates(message)
+        # 1-2. Trích fact kèm confidence; chỉ fact >= confidence_threshold được ghi vào User.md
+        #      (bonus B1). Correction chắc chắn thay fact cũ; lời rào đón/dự định bị bỏ.
+        candidates = extract_profile_candidates(message)
+        updates, rejected = split_by_confidence(candidates, self.config.confidence_threshold)
         self.profile_store.upsert_facts(user_id, updates)
+        self._last_learned, self._last_skipped = list(updates), list(rejected)
 
         # 3. Append user message vào compact memory (có thể kích hoạt compact).
         self.compact_memory.append(key, "user", message)
@@ -99,6 +106,7 @@ class AdvancedAgent:
             "prompt_tokens": prompt_tokens,
             "turn_tokens": turn_tokens,
             "profile_updates": updates,
+            "rejected_low_confidence": rejected,
         }
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:
@@ -112,7 +120,12 @@ class AdvancedAgent:
 
     def _offline_response(self, user_id: str, thread_id: str, message: str) -> str:
         facts = parse_profile_facts(self.profile_store.read_text(user_id))
-        return build_offline_answer(facts, message)
+        return build_offline_answer(
+            facts,
+            message,
+            learned=self._last_learned,
+            skipped=self._last_skipped,
+        )
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — không triển khai trong bài này."""

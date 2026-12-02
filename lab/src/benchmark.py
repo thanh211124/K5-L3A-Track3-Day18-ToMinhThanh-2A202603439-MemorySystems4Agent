@@ -166,9 +166,81 @@ def run_suite(title: str, conversations: list[dict[str, Any]], base_config) -> l
     return rows
 
 
+# ---------------------------------------------------------------------------
+# Bonus B1 — so sánh trước/sau confidence threshold
+# ---------------------------------------------------------------------------
+
+# Kịch bản ngoài dataset (không dùng câu chữ của raw-data).
+HEDGE_SCENARIO = {
+    "user_id": "ablation_hedge",
+    "turns": [
+        "Mình tên là Hoàng Yến. Mình sống ở Cần Thơ và làm data engineer.",
+        "Có lẽ tháng sau mình sẽ chuyển sang sống ở Đà Lạt.",
+        "Hình như sang năm mình sẽ làm product manager.",
+    ],
+    "question": "Hiện tại mình ở đâu và làm nghề gì?",
+    "expected": ["Cần Thơ", "data engineer"],
+    "forbidden": ["Đà Lạt", "product manager"],
+}
+FIRM_SCENARIO = {
+    "user_id": "ablation_firm",
+    "turns": [
+        "Mình tên là Hoàng Yến. Mình sống ở Cần Thơ và làm data engineer.",
+        "Mình đã chuyển sang sống ở Đà Lạt rồi.",
+        "Mình ở Đà Lạt.",
+    ],
+    "question": "Hiện tại mình ở đâu và làm nghề gì?",
+    "expected": ["Đà Lạt", "data engineer"],
+    "forbidden": ["Cần Thơ"],
+}
+ABLATION_THRESHOLDS = (0.0, 0.7, 0.95)
+
+
+def _run_scenario(scenario: dict[str, Any], config) -> tuple[float, bool, str]:
+    agent = AdvancedAgent(config, force_offline=True)
+    for index, turn in enumerate(scenario["turns"]):
+        agent.reply(scenario["user_id"], f"learn-{index}", turn)
+    answer = agent.reply(scenario["user_id"], "recall", scenario["question"])["response"]
+    wrong = any(_norm(item) in _norm(answer) for item in scenario["forbidden"])
+    return recall_points(answer, scenario["expected"]), wrong, answer.replace("\n", " ")
+
+
+def confidence_ablation(base_config, root: Path) -> str:
+    """Chạy cùng input với nhiều ngưỡng confidence, mỗi lần một state tạm mới."""
+
+    standard = load_conversations(root / "lab/raw-data/conversations.json")
+    stress = load_conversations(root / "lab/raw-data/advanced_long_context.json")
+    lines = [
+        "## Bonus B1 — confidence threshold ablation (Advanced, offline)",
+        "",
+        "| Threshold | Hedge: recall | Hedge: giá trị sai | Firm: recall | Firm: giá trị cũ | Standard recall | Stress recall | Standard memory (bytes) |",
+        "|---:|---:|---|---:|---|---:|---:|---:|",
+    ]
+    answers: list[str] = []
+    for threshold in ABLATION_THRESHOLDS:
+        with tempfile.TemporaryDirectory(prefix="day18-b1-") as tmp:
+            cfg = lambda name: replace(base_config, state_dir=Path(tmp) / name, confidence_threshold=threshold)  # noqa: E731
+            hedge_recall, hedge_wrong, hedge_answer = _run_scenario(HEDGE_SCENARIO, cfg("hedge"))
+            firm_recall, firm_wrong, firm_answer = _run_scenario(FIRM_SCENARIO, cfg("firm"))
+            std = run_agent_benchmark("Advanced", AdvancedAgent(cfg("std"), force_offline=True), standard, cfg("std"))
+            st = run_agent_benchmark("Advanced", AdvancedAgent(cfg("stress"), force_offline=True), stress, cfg("stress"))
+        lines.append(
+            f"| {threshold:.2f} | {hedge_recall:.1f} | {'có' if hedge_wrong else 'không'} | {firm_recall:.1f} | "
+            f"{'có' if firm_wrong else 'không'} | {std.recall_score:.3f} | {st.recall_score:.3f} | {std.memory_growth_bytes} |"
+        )
+        answers.append(f"- threshold {threshold:.2f} — hedge: `{hedge_answer}` · firm: `{firm_answer}`")
+    lines += ["", "Câu trả lời recall:", *answers]
+    return "\n".join(lines)
+
+
 def main() -> None:
+    import sys
+
     root = Path(__file__).resolve().parents[2]
     config = load_config(root)
+    if "--confidence-ablation" in sys.argv[1:]:
+        print(confidence_ablation(config, root))
+        return
     suites = (
         ("Standard", root / "lab/raw-data/conversations.json"),
         ("Stress", root / "lab/raw-data/advanced_long_context.json"),
